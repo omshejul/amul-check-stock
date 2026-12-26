@@ -15,6 +15,16 @@ A Node.js service that checks Amul catalog availability once per minute, stores 
 
 This means 100 tracked products in one substore use one catalog request per minute, not 100 product-page requests. Sessions are reused in memory. Product IDs, substore aliases, metadata, last stock state, inventory, and subscriptions remain in SQLite across restarts.
 
+## Catalog history
+
+Each scheduled fetch also records all identifiable items returned for the active substore, including products without their own subscribers. The existing request covers up to 100 products across protein, chocolates, organic, ghee and milk. Monitoring pauses when a substore has no active subscriptions. This adds no shop requests or subscriber information to the history.
+
+- `catalog_polls` records one attempt per substore with Unix time in seconds. Zero returned items indicates a failed or empty fetch. Compare returned, recorded and reported totals to check coverage.
+- `catalog_items` keeps the latest product labels, keyed by Amul ID with SKU and alias fallbacks.
+- `inventory_ranges` groups consecutive observations of the same raw inventory quantity and purchase availability. Join first_poll and last_poll to catalog_polls for times and substore. New UTC days start fresh ranges. Missing products, failed polls, skipped clock minutes or more than 90 seconds between observations break continuity. Count only previous_available = 0 and available = 1 as observed restocks. A gap or unknown state cannot confirm a transition.
+
+Run `sqlite3 -readonly -header -column data/stock-checker.db < scripts/catalogHistory.sql` for coverage and event counts. The existing SQLite backup includes this history. Check the catalog_history error counter and catalog_items_skipped logs if coverage drops.
+
 ## Requirements
 
 - Node.js 22 or newer

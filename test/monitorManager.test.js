@@ -51,6 +51,7 @@ test('fetches one catalog per substore and evaluates every tracked product', asy
       fetchCount += 1;
       return {
         data: [
+          { _id: 'other', sku: '3', name: 'Unsubscribed', inventory_quantity: 5, available: 1 },
           { _id: '1', sku: '1', alias: 'first-product', name: 'First', available: 0, inventory_quantity: 0, inventory_low_stock_quantity: 0, images: [] },
           { _id: '2', sku: '2', alias: 'second-product', name: 'Second', available: 0, inventory_quantity: 0, inventory_low_stock_quantity: 0, images: [] }
         ]
@@ -64,6 +65,8 @@ test('fetches one catalog per substore and evaluates every tracked product', asy
 
   const result = await runCatalogCheck({ pool, notificationSender: async () => {} });
   assert.equal(fetchCount, 1);
+  assert.equal(db.prepare('SELECT count(*) n FROM catalog_items').get().n, 3);
+  assert.equal(db.prepare("SELECT quantity FROM inventory_ranges WHERE item_key='id:other'").get().quantity, 5);
   assert.deepEqual(result, { skipped: false, substores: 1, products: 2 });
 
   const checked = db.prepare('SELECT substore, last_stock_status, last_checked_at FROM products ORDER BY id').all();
@@ -135,6 +138,7 @@ test('invalidates the substore session when Amul returns an empty catalog', asyn
   });
 
   assert.equal(invalidatedSubstore, 'karnataka');
+  assert.equal(db.prepare('SELECT recorded FROM catalog_polls ORDER BY id DESC LIMIT 1').get().recorded, 0);
   assert.equal(notifications, 0);
   assert.deepEqual(
     db.prepare('SELECT last_stock_status, last_checked_at FROM products WHERE id = ?').get(productId),
@@ -144,4 +148,21 @@ test('invalidates the substore session when Amul returns an empty catalog', asyn
     db.prepare('SELECT status FROM subscriptions WHERE product_id = ?').get(productId).status,
     'active'
   );
+});
+
+test('a history write failure does not block delivery', async () => {
+  db.exec("CREATE TRIGGER fail BEFORE INSERT ON catalog_polls BEGIN SELECT RAISE(ABORT, 'disk error'); END");
+  const client = {
+    pincodeRecord: { substore: 'karnataka' },
+    async fetchCatalog() {
+      return { data: [{ _id: '2', sku: '2', alias: 'second-product', available: 1, inventory_quantity: 3 }] };
+    }
+  };
+  let messages = 0;
+  await runCatalogCheck({
+    pool: { async getForPincode() { return client; }, invalidate() { assert.fail('catalog still valid'); } },
+    notificationSender: async () => { messages++; }
+  });
+  assert.equal(messages, 1);
+  db.exec('DROP TRIGGER fail');
 });

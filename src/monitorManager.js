@@ -1,5 +1,6 @@
 const cron = require('node-cron');
 const db = require('./db');
+const { createCatalogHistory } = require('./catalogHistory');
 const {
   AmulCatalogPool,
   PincodeUnavailableError,
@@ -120,6 +121,19 @@ async function notifyAvailableSubscriptions(product, catalogProduct, notificatio
   }
 }
 
+// A history failure must never prevent a stock alert or invalidate a shop session.
+let saveHistory;
+function recordCatalog(substore, payload) {
+  try {
+    saveHistory ??= createCatalogHistory(db);
+    const skipped = saveHistory(substore, payload);
+    if (skipped) log('warn', 'catalog_items_skipped', { substore, skipped });
+  } catch (error) {
+    errors.inc({ operation: 'catalog_history' });
+    recordError(error, 'catalog_history', { substore });
+  }
+}
+
 async function runCatalogCheck({ pool = catalogPool, notificationSender = sendNotification } = {}) {
   if (checkRunning) {
     log('warn', 'catalog_check_skipped', { reason: 'previous_run_active' });
@@ -161,6 +175,7 @@ async function runCatalogCheck({ pool = catalogPool, notificationSender = sendNo
     }
 
     for (const [substore, group] of groups) {
+      let fetched = false;
       try {
         const payload = await tracer.startActiveSpan('amul.catalog.fetch', {
           attributes: { 'amul.substore': substore }
@@ -180,6 +195,8 @@ async function runCatalogCheck({ pool = catalogPool, notificationSender = sendNo
         });
         const catalog = payload.data;
         if (catalog.length === 0) throw new Error('Amul product catalog was empty');
+        fetched = true;
+        recordCatalog(substore, payload);
         log('info', 'catalog_fetched', { substore, catalog_products: catalog.length, tracked_products: group.products.length });
 
         for (const product of group.products) {
@@ -223,6 +240,7 @@ async function runCatalogCheck({ pool = catalogPool, notificationSender = sendNo
         }
       } catch (error) {
         runStatus = 'partial_failure';
+        if (!fetched) recordCatalog(substore, null);
         pool.invalidate(substore);
         errors.inc({ operation: 'catalog_check' });
         recordError(error, 'catalog_check', { substore });
