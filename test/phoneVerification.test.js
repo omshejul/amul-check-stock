@@ -39,7 +39,7 @@ test('verifies, normalizes, creates and reactivates registered subscriptions', a
       return { data: [{ number: '919999999999', exists: true }] };
     }
     assert.equal(body.number, '+919999999999');
-    return { data: {} };
+    return { status: 201, data: { key: { id: 'test' } } };
   });
   const first = await addSubscription(input);
   assert.equal(snapshot().subscriptions[0].phone_number, '+919999999999');

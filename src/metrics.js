@@ -45,6 +45,15 @@ const lastSuccessfulRun = new client.Gauge({
   help: 'Unix time of the last successful catalog run',
   registers: [register]
 });
+new client.Gauge({
+  name: 'amul_stock_checker_stock_alerts_retrying',
+  help: 'Active stock alerts with outstanding delivery attempts',
+  registers: [register],
+  collect() {
+    const db = require('./db');
+    this.set(db.prepare("SELECT count(*) n FROM subscriptions WHERE status='active' AND delivery_attempts>0").get().n);
+  }
+});
 const errors = new client.Counter({
   name: 'amul_stock_checker_errors_total',
   help: 'Application errors by bounded operation',

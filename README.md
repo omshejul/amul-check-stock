@@ -1,6 +1,6 @@
 # Amul Stock Checker Service
 
-A Node.js service that checks Amul catalog availability once per minute, stores products and subscriptions in SQLite, and sends WhatsApp alerts through a Node-RED webhook.
+A Node.js service that checks Amul catalog availability once per minute, stores products and subscriptions in SQLite, and sends WhatsApp alerts through Evolution API.
 
 ## How it works
 
@@ -14,6 +14,19 @@ A Node.js service that checks Amul catalog availability once per minute, stores 
 8. When a product is purchasable, all active subscribers receive a WhatsApp alert and their subscriptions become `expired`.
 
 This means 100 tracked products in one substore use one catalog request per minute, not 100 product-page requests. Sessions are reused in memory. Product IDs, substore aliases, metadata, last stock state, inventory, and subscriptions remain in SQLite across restarts.
+
+## WhatsApp delivery
+
+Point `NOTIFICATION_API_URL` directly at the Evolution sendText endpoint on the same instance as verification. A retrying proxy can multiply failed attempts. The sender accepts HTTP 201 with a message ID, rejects redirects, and times out after 12 seconds. Acceptance by the gateway is distinct from a device delivery receipt. An ambiguous network timeout can still result in a duplicate if the gateway sent the message before the response was lost.
+
+Each stock alert reserves its next attempt in SQLite before sending. After a failure it remains active. Subsequent attempts wait at least 2, 5, 15, 60, then 360 minutes and require a current in-stock result. Deleting or reactivating clears the wait. Confirmation messages are one-shot. Monitor `amul_stock_checker_stock_alerts_retrying` and the stock_notification error counter. Inspect outstanding retries without exposing contact details:
+
+```sql
+SELECT id, delivery_attempts, datetime(retry_after, 'unixepoch') AS eligible_utc
+FROM subscriptions WHERE status='active' AND delivery_attempts > 0;
+```
+
+Before a gateway upgrade, run `scripts/checkGatewayRouting.sh IMAGE` on the Docker host with the candidate image already pulled. It checks synthetic primary, linked and hosted device mappings offline. Evolution 2.3.5 with Baileys rc.5 failed the hosted case. Version 2.3.8 with rc.9 passed. Pin the tested image digest in Compose and confirm the instance reconnects after rollout.
 
 ## Catalog history
 
@@ -45,7 +58,7 @@ pnpm start
 Required environment variables:
 
 ```env
-NOTIFICATION_API_URL=https://example.com/message/sendText/bot
+NOTIFICATION_API_URL=https://your-evolution-host/message/sendText/bot
 NOTIFICATION_API_KEY=your-notification-key
 WHATSAPP_VERIFICATION_URL=https://your-evolution-host/chat/whatsappNumbers/bot
 API_KEY=your-api-bearer-token

@@ -35,6 +35,12 @@ db.exec(`
 
 const subscriptionColumns = db.prepare('PRAGMA table_info(subscriptions)').all();
 
+for (const column of ['delivery_attempts', 'retry_after']) {
+  if (!subscriptionColumns.some(c => c.name === column)) {
+    db.exec(`ALTER TABLE subscriptions ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`);
+  }
+}
+
 if (!subscriptionColumns.some((column) => column.name === 'email')) {
   db.exec('ALTER TABLE subscriptions ADD COLUMN email TEXT');
   db.exec('UPDATE subscriptions SET email = "" WHERE email IS NULL');

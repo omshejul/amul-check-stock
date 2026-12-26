@@ -13,7 +13,8 @@ The service needs Node.js 22+, `curl`, and native build support for `better-sqli
 Configure:
 
 ```env
-NOTIFICATION_API_URL=https://example.com/message/sendText/bot
+NOTIFICATION_API_URL=https://your-evolution-host/message/sendText/bot
+WHATSAPP_VERIFICATION_URL=https://your-evolution-host/chat/whatsappNumbers/bot
 NOTIFICATION_API_KEY=your-notification-key
 API_KEY=your-api-bearer-token
 PORT=3000

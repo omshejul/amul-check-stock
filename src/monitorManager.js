@@ -41,16 +41,33 @@ const insertSubscriptionStmt = db.prepare(`
   VALUES (@product_id, @email, @phone_number, 'active', CURRENT_TIMESTAMP)
   ON CONFLICT(product_id, email) DO UPDATE SET
     phone_number = excluded.phone_number,
+    delivery_attempts = 0, retry_after = 0,
     status = 'active',
     status_changed_at = CURRENT_TIMESTAMP
 `);
 const selectSubscriptionStmt = db.prepare('SELECT * FROM subscriptions WHERE product_id = ? AND email = ?');
 const selectSubscriptionByIdStmt = db.prepare('SELECT * FROM subscriptions WHERE id = ?');
 const updateSubscriptionStatusStmt = db.prepare(`
-  UPDATE subscriptions SET status = @status, status_changed_at = CURRENT_TIMESTAMP WHERE id = @id
+  UPDATE subscriptions SET status = @status, status_changed_at = CURRENT_TIMESTAMP,
+    delivery_attempts = 0, retry_after = 0 WHERE id = @id
 `);
 const selectActiveSubscriptionsByProductStmt = db.prepare(`
-  SELECT id, email, phone_number FROM subscriptions WHERE product_id = ? AND status = 'active'
+  SELECT id, email, phone_number, delivery_attempts FROM subscriptions
+  WHERE product_id = ? AND status = 'active' AND retry_after <= unixepoch()
+`);
+const retryMinutes = [2, 5, 15, 60, 360];
+// Reserve before the HTTP request. A restart or a late response must not
+// immediately retry a send or overwrite a deleted/reactivated subscription.
+const claimDelivery = db.prepare(`
+  UPDATE subscriptions SET delivery_attempts = delivery_attempts + 1, retry_after = unixepoch() + ?
+  WHERE id = ? AND phone_number = ? AND status = 'active' AND retry_after <= unixepoch()
+    AND delivery_attempts = ?
+  RETURNING retry_after
+`);
+const finishDelivery = db.prepare(`
+  UPDATE subscriptions SET status = 'expired', status_changed_at = CURRENT_TIMESTAMP,
+    delivery_attempts = 0, retry_after = 0
+  WHERE id = ? AND status = 'active' AND retry_after = ?
 `);
 const selectSubscriptionsByEmailStmt = db.prepare(`
   SELECT s.id, s.product_id, s.email, s.phone_number, s.created_at, s.status, s.status_changed_at,
@@ -85,6 +102,9 @@ async function notifyAvailableSubscriptions(product, catalogProduct, notificatio
   const imageUrl = product.image_url || getProductImageUrl(catalogProduct) || null;
 
   for (const subscription of subscriptions) {
+    const delay = retryMinutes[Math.min(subscription.delivery_attempts, retryMinutes.length - 1)];
+    const claim = claimDelivery.get(delay * 60, subscription.id, subscription.phone_number, subscription.delivery_attempts);
+    if (!claim) continue;
     const message = `🎉 Stock Available! 🎉\n\nProduct: ${productName}\nPincode: ${product.delivery_pincode}\n\nStock status: IN STOCK\n\n${product.url}\n\nPlace your order soon!`;
     try {
       await notificationSender({
@@ -94,7 +114,7 @@ async function notifyAvailableSubscriptions(product, catalogProduct, notificatio
         productName,
         productUrl: product.url
       });
-      updateSubscriptionStatusStmt.run({ id: subscription.id, status: 'expired' });
+      if (!finishDelivery.run(subscription.id, claim.retry_after).changes) continue;
       log('info', 'stock_alert_sent', { product_id: product.id, subscription_id: subscription.id });
       track({
         distinctId: subscription.email,
@@ -108,7 +128,11 @@ async function notifyAvailableSubscriptions(product, catalogProduct, notificatio
       });
     } catch (error) {
       errors.inc({ operation: 'stock_notification' });
-      recordError(error, 'stock_notification', { product_id: product.id, subscription_id: subscription.id });
+      recordError(error, 'stock_notification', {
+        product_id: product.id, subscription_id: subscription.id,
+        attempt: subscription.delivery_attempts + 1, retry_after: claim.retry_after,
+        gateway_status: error.statusCode || 0
+      });
       captureException(error, subscription.email, {
         context: 'stock_notification', productId: product.id, subscriptionId: subscription.id
       });

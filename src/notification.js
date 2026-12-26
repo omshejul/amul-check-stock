@@ -39,29 +39,37 @@ async function verifyWhatsAppNumber(phoneNumber) {
   return `+${number}`;
 }
 
-async function sendNotification({ phoneNumber, message }) {
-  try {
-    const delayValue = Math.floor(Math.random() * 101) + 100;
-
-    await axios.post(
-      notification.apiUrl,
-      {
-        number: phoneNumber,
-        text: message,
-        delay: delayValue
-      },
-      {
-        headers: {
-          apikey: notification.apiKey,
-          'Content-Type': 'application/json'
-        }
-      }
-    );
-
-    log('info', 'notification_sent', { provider: 'whatsapp' });
-  } catch (error) {
-    throw error;
+class NotificationError extends Error {
+  constructor(status) {
+    super(status ? `WhatsApp gateway did not accept message (HTTP ${status})` : 'WhatsApp gateway unavailable');
+    this.name = 'NotificationError';
+    this.statusCode = status;
   }
+}
+
+async function sendNotification({ phoneNumber, message }) {
+  let response;
+  try {
+    response = await axios.post(notification.apiUrl, {
+      number: phoneNumber,
+      text: message,
+      delay: Math.floor(Math.random() * 101) + 100
+    }, {
+      headers: { apikey: notification.apiKey, 'Content-Type': 'application/json' },
+      timeout: 12000,
+      maxRedirects: 0
+    });
+  } catch (error) {
+    // Axios errors contain the gateway key, message and recipient.
+    throw new NotificationError(error.response?.status);
+  }
+
+  const { status, data } = response;
+  if (status !== 201 || typeof data?.key?.id !== 'string' || !data.key.id.trim() ||
+      data.status === 'ERROR' || data.error) {
+    throw new NotificationError(status);
+  }
+  log('info', 'notification_accepted', { provider: 'whatsapp' });
 }
 
 module.exports = {
