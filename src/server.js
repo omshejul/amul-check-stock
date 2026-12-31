@@ -6,7 +6,7 @@ const {
   SubscriptionInputError,
   initExistingMonitors,
   addSubscription,
-  isPincodeServed,
+  checkPincode,
   deleteSubscription,
   getSubscriptionsByEmail
 } = require('./monitorManager');
@@ -179,7 +179,7 @@ app.post('/checks', authenticateApiKey, async (req, res) => {
 
 app.get('/pincodes/:pincode', authenticateApiKey, async (req, res) => {
   try {
-    return res.json({ served: await isPincodeServed(req.params.pincode) });
+    return res.json(await checkPincode(req.params.pincode));
   } catch (error) {
     if (error instanceof DeliveryPincodeError) return res.status(400).json({ error: error.message });
     errors.inc({ operation: 'pincode_check' });

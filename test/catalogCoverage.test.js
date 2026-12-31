@@ -16,7 +16,7 @@ Object.assign(process.env, {
 const db = require('../src/db');
 const { AmulCatalogClient, PincodeUnavailableError, extractProductAlias } = require('../src/amulCatalog');
 const { CurlHttpError } = require('../src/curlRequest');
-const { SubscriptionInputError, addSubscription, runCatalogCheck } = require('../src/monitorManager');
+const { SubscriptionInputError, addSubscription, checkPincode, runCatalogCheck } = require('../src/monitorManager');
 
 const khakhra = {
   _id: 'k', sku: 'K1', alias: 'khakhra', name: 'Khakhra', categories: ['tea-and-snacks'],
@@ -198,4 +198,18 @@ test('a slow substore does not delay alerts in another', async () => {
   let released = false;
   await runCatalogCheck({ pool, notificationSender: async () => { released = true; clearTimeout(timer); release(); } });
   assert.ok(released && !timedOut);
+});
+
+test('tells a mistyped pincode from one Amul does not serve', async () => {
+  const pool = {
+    async isServed(pincode) { return ['411001', '143003'].includes(pincode); },
+    async getForPincode(pincode) { throw new PincodeUnavailableError(pincode); }
+  };
+  assert.deepEqual(await checkPincode('411001', pool), { served: true, valid: true });
+  assert.deepEqual(await checkPincode('744101', pool), { served: false, valid: true });
+  assert.deepEqual(await checkPincode('132013', pool), { served: false, valid: false });
+  // Served by Amul but absent from the India Post list: Amul wins.
+  assert.deepEqual(await checkPincode('143003', pool), { served: true, valid: true });
+  await assert.rejects(addSubscription({ ...input, deliveryPincode: '744101', pool }), /doesn't deliver to pincode 744101/);
+  await assert.rejects(addSubscription({ ...input, deliveryPincode: '132013', pool }), /couldn't find pincode 132013/);
 });

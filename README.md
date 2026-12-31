@@ -40,7 +40,7 @@ Run `sqlite3 -readonly -header -column data/stock-checker.db < scripts/catalogHi
 
 ## Pincode check
 
-`GET /pincodes/411001` returns `{"served": true}` or `{"served": false}` from Amul's own delivery list. It returns 503 when Amul cannot be reached, so an outage is never reported as an unserved pincode.
+`GET /pincodes/411001` returns `{"served": true, "valid": true}`. `served` comes from Amul's own delivery list. `valid` is false when Amul does not serve the pincode and it is not in `src/indiaPostPincodes.txt`, which usually means a typo. That file holds the India Post directory's unique pincodes, taken from the MIT-licensed `india-pincode` 2.5.9 package. It misses a few real pincodes, so it only words the message and never blocks a pincode Amul serves. The endpoint returns 503 when Amul cannot be reached, so an outage is never reported as an unserved pincode.
 
 ## Backups
 

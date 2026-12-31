@@ -13,6 +13,7 @@ const {
   isTransientError,
   retryAfterSeconds
 } = require('./amulCatalog');
+const { isListedPincode } = require('./indiaPost');
 const { sendNotification, verifyWhatsAppNumber } = require('./notification');
 const { track, captureException } = require('./analytics');
 const { trace, SpanStatusCode } = require('@opentelemetry/api');
@@ -387,7 +388,9 @@ async function resolveProduct(alias, pincode, pool) {
     result = await client.lookupProduct(alias);
   } catch (error) {
     if (error instanceof PincodeUnavailableError) {
-      throw new SubscriptionInputError(`Amul doesn't deliver to pincode ${pincode} yet. Try a different pincode.`);
+      throw new SubscriptionInputError(isListedPincode(pincode)
+        ? `Amul doesn't deliver to pincode ${pincode} yet. Try a different pincode.`
+        : `We couldn't find pincode ${pincode}. Check the number and try again.`);
     }
     if (substore && !isTransientError(error)) pool.invalidate(substore);
     errors.inc({ operation: 'subscription_lookup' });
@@ -400,9 +403,11 @@ async function resolveProduct(alias, pincode, pool) {
   return { substore, ...catalogDetails(result.product, result.fileBaseUrl) };
 }
 
-async function isPincodeServed(pincode, pool = catalogPool) {
+// Amul decides whether a pincode is served. India Post's list only explains a "no".
+async function checkPincode(pincode, pool = catalogPool) {
   if (!/^\d{6}$/.test(pincode)) throw new DeliveryPincodeError();
-  return pool.isServed(pincode);
+  const served = await pool.isServed(pincode);
+  return { served, valid: served || isListedPincode(pincode) };
 }
 
 async function addSubscription({ productUrl, deliveryPincode, phoneNumber, email, pool = catalogPool }) {
@@ -492,7 +497,7 @@ module.exports = {
   initExistingMonitors,
   runCatalogCheck,
   addSubscription,
-  isPincodeServed,
+  checkPincode,
   deleteSubscription,
   getSubscriptionsByEmail
 };
