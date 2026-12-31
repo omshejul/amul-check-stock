@@ -7,7 +7,7 @@ data=$(docker inspect amul-check-stock --format '{{range .Mounts}}{{if eq .Desti
 test -f "$data/stock-checker.db"
 mkdir -p "$target"
 file="$target/stock-checker-$(date +%Y%m%d).db"
-trap 'rm -f "$file.tmp"' EXIT
+trap 'rm -f "$file.tmp" "$file.tmp-shm" "$file.tmp-wal"' EXIT
 sqlite3 -readonly "$data/stock-checker.db" ".timeout 10000" ".backup '$file.tmp'"
 test "$(sqlite3 -readonly "$file.tmp" 'pragma integrity_check')" = ok
 mv "$file.tmp" "$file"
