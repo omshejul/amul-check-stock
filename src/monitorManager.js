@@ -3,27 +3,42 @@ const db = require('./db');
 const { createCatalogHistory } = require('./catalogHistory');
 const {
   AmulCatalogPool,
+  DEFAULT_CATEGORIES,
   PincodeUnavailableError,
+  extractProductAlias,
   findProduct,
   getInventoryQuantity,
   getProductImageUrl,
-  isAvailableToPurchase
+  isAvailableToPurchase,
+  isTransientError,
+  retryAfterSeconds
 } = require('./amulCatalog');
 const { sendNotification, verifyWhatsAppNumber } = require('./notification');
 const { track, captureException } = require('./analytics');
 const { trace, SpanStatusCode } = require('@opentelemetry/api');
 const { log, recordError, safeError } = require('./observability');
-const { catalogRuns, catalogDuration, catalogRequests, activeProducts, lastSuccessfulRun, errors } = require('./metrics');
+const { catalogRuns, catalogDuration, catalogRequests, activeProducts, lastSuccessfulRun, errors, trackedProductsMissing } = require('./metrics');
 
 const catalogPool = new AmulCatalogPool();
 const tracer = trace.getTracer('amul-stock-checker-monitor');
 let catalogTask = null;
 let checkRunning = false;
+const LOOKUP_RETRY_MS = 60 * 60 * 1000;
+const nextLookupAt = new Map();
+const substorePausedUntil = new Map();
 
 class DeliveryPincodeError extends Error {
   constructor() {
     super('deliveryPincode must be a 6-digit Indian pincode');
     this.name = 'DeliveryPincodeError';
+  }
+}
+
+// The request can never produce an alert. The message is shown to the user.
+class SubscriptionInputError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'SubscriptionInputError';
   }
 }
 
@@ -89,12 +104,54 @@ const updateProductCatalogStmt = db.prepare(`
     amul_product_id = COALESCE(@amul_product_id, amul_product_id),
     product_name = COALESCE(@product_name, product_name),
     image_url = COALESCE(@image_url, image_url),
+    categories = COALESCE(@categories, categories),
     last_stock_status = @last_stock_status,
     last_inventory_quantity = @last_inventory_quantity,
     last_checked_at = CURRENT_TIMESTAMP
   WHERE id = @id
 `);
 const updateProductSubstoreStmt = db.prepare('UPDATE products SET substore = ? WHERE id = ?');
+const updateProductDetailsStmt = db.prepare(`
+  UPDATE products SET
+    substore = @substore,
+    amul_product_id = COALESCE(@amul_product_id, amul_product_id),
+    product_name = COALESCE(@product_name, product_name),
+    image_url = COALESCE(@image_url, image_url),
+    categories = COALESCE(@categories, categories)
+  WHERE id = @id
+`);
+
+function catalogDetails(catalogProduct, fileBaseUrl) {
+  const { categories } = catalogProduct;
+  return {
+    amul_product_id: catalogProduct.sku || catalogProduct._id || null,
+    product_name: catalogProduct.name || null,
+    image_url: getProductImageUrl(catalogProduct, fileBaseUrl),
+    categories: Array.isArray(categories) && categories.length ? JSON.stringify(categories) : null
+  };
+}
+
+function trackedCategories(products) {
+  return [...new Set([...DEFAULT_CATEGORIES, ...products.flatMap((product) => JSON.parse(product.categories || '[]'))])];
+}
+
+// Products outside the fetched categories are looked up directly. Finding one stores
+// its categories, so later catalogs include it. Unlisted products are retried hourly.
+async function lookupMissingProduct(client, product, substore) {
+  if (Date.now() < (nextLookupAt.get(product.id) || 0)) return null;
+  try {
+    const result = await client.lookupProduct(extractProductAlias(product.url));
+    if (result.product) {
+      nextLookupAt.delete(product.id);
+      return result;
+    }
+    nextLookupAt.set(product.id, Date.now() + LOOKUP_RETRY_MS);
+  } catch (error) {
+    errors.inc({ operation: 'product_lookup' });
+    recordError(error, 'product_lookup', { product_id: product.id, substore });
+  }
+  return null;
+}
 
 async function notifyAvailableSubscriptions(product, catalogProduct, notificationSender) {
   const subscriptions = selectActiveSubscriptionsByProductStmt.all(product.id);
@@ -199,13 +256,18 @@ async function runCatalogCheck({ pool = catalogPool, notificationSender = sendNo
     }
 
     for (const [substore, group] of groups) {
+      if (Date.now() < (substorePausedUntil.get(substore) || 0)) {
+        runStatus = 'partial_failure';
+        log('warn', 'catalog_check_paused', { substore, reason: 'retry_after' });
+        continue;
+      }
       let fetched = false;
       try {
         const payload = await tracer.startActiveSpan('amul.catalog.fetch', {
           attributes: { 'amul.substore': substore }
         }, async (span) => {
           try {
-            const result = await group.client.fetchCatalog();
+            const result = await group.client.fetchCatalog(trackedCategories(group.products));
             catalogRequests.inc({ status: 'success' });
             return result;
           } catch (error) {
@@ -224,23 +286,27 @@ async function runCatalogCheck({ pool = catalogPool, notificationSender = sendNo
         log('info', 'catalog_fetched', { substore, catalog_products: catalog.length, tracked_products: group.products.length });
 
         for (const product of group.products) {
-          const catalogProduct = findProduct(catalog, { sku: product.amul_product_id, url: product.url });
+          let catalogProduct = findProduct(catalog, { sku: product.amul_product_id, url: product.url });
+          let { fileBaseUrl } = payload;
           if (!catalogProduct) {
-            log('warn', 'tracked_product_missing_from_catalog', { product_id: product.id, substore });
-            continue;
+            const found = await lookupMissingProduct(group.client, product, substore);
+            trackedProductsMissing.inc({ substore, listed: found ? 'yes' : 'no' });
+            log('warn', 'tracked_product_missing_from_catalog', { product_id: product.id, substore, listed: Boolean(found) });
+            if (!found) continue;
+            catalogProduct = found.product;
+            fileBaseUrl = found.fileBaseUrl || fileBaseUrl;
           }
 
           const available = isAvailableToPurchase(catalogProduct);
           const status = available ? 'IN STOCK' : 'OUT OF STOCK';
           const previousStatus = product.last_stock_status;
-          const imageUrl = getProductImageUrl(catalogProduct, payload.fileBaseUrl);
+          const details = catalogDetails(catalogProduct, fileBaseUrl);
+          const imageUrl = details.image_url;
 
           updateProductCatalogStmt.run({
             id: product.id,
             substore,
-            amul_product_id: catalogProduct.sku || catalogProduct._id || null,
-            product_name: catalogProduct.name || null,
-            image_url: imageUrl,
+            ...details,
             last_stock_status: status,
             last_inventory_quantity: getInventoryQuantity(catalogProduct)
           });
@@ -265,7 +331,12 @@ async function runCatalogCheck({ pool = catalogPool, notificationSender = sendNo
       } catch (error) {
         runStatus = 'partial_failure';
         if (!fetched) recordCatalog(substore, null);
-        pool.invalidate(substore);
+        if (isTransientError(error)) {
+          const pause = retryAfterSeconds(error);
+          if (pause) substorePausedUntil.set(substore, Date.now() + pause * 1000);
+        } else {
+          pool.invalidate(substore);
+        }
         errors.inc({ operation: 'catalog_check' });
         recordError(error, 'catalog_check', { substore });
         captureException(error, `substore_${substore}`, { context: 'catalog_check', substore });
@@ -304,7 +375,31 @@ function initExistingMonitors() {
   return catalogTask;
 }
 
-async function addSubscription({ productUrl, deliveryPincode, phoneNumber, email }) {
+// Rejects links and pincodes that can never alert. If Amul itself is unreachable the
+// subscription is still accepted, and the next check fills in the details.
+async function resolveProduct(alias, pincode, pool) {
+  let result;
+  let substore;
+  try {
+    const client = await pool.getForPincode(pincode);
+    substore = client.pincodeRecord.substore;
+    result = await client.lookupProduct(alias);
+  } catch (error) {
+    if (error instanceof PincodeUnavailableError) {
+      throw new SubscriptionInputError(`Amul does not deliver to pincode ${pincode}. Try a different pincode.`);
+    }
+    if (substore && !isTransientError(error)) pool.invalidate(substore);
+    errors.inc({ operation: 'subscription_lookup' });
+    recordError(error, 'subscription_lookup');
+    return null;
+  }
+  if (!result.product) {
+    throw new SubscriptionInputError('We could not find this product on Amul for your pincode. Open the product on shop.amul.com and copy its link again.');
+  }
+  return { substore, ...catalogDetails(result.product, result.fileBaseUrl) };
+}
+
+async function addSubscription({ productUrl, deliveryPincode, phoneNumber, email, pool = catalogPool }) {
   if (!productUrl || !deliveryPincode || !phoneNumber || !email) {
     throw new Error('productUrl, deliveryPincode, phoneNumber, and email are required');
   }
@@ -315,12 +410,17 @@ async function addSubscription({ productUrl, deliveryPincode, phoneNumber, email
     throw new Error('productUrl must be an Amul product URL');
   }
 
+  const details = await resolveProduct(extractProductAlias(productUrl), deliveryPincode, pool);
   phoneNumber = await verifyWhatsAppNumber(phoneNumber);
   const existingProduct = selectProductStmt.get(productUrl, deliveryPincode);
   const existingSubscription = existingProduct ? selectSubscriptionStmt.get(existingProduct.id, email) : null;
   const transaction = db.transaction(() => {
     insertProductStmt.run({ url: productUrl, delivery_pincode: deliveryPincode });
-    const product = selectProductStmt.get(productUrl, deliveryPincode);
+    let product = selectProductStmt.get(productUrl, deliveryPincode);
+    if (details) {
+      updateProductDetailsStmt.run({ id: product.id, ...details });
+      product = selectProductStmt.get(productUrl, deliveryPincode);
+    }
     insertSubscriptionStmt.run({ product_id: product.id, email, phone_number: phoneNumber });
     return { product, subscription: selectSubscriptionStmt.get(product.id, email) };
   });
@@ -382,6 +482,7 @@ function getSubscriptionsByEmail(email) {
 
 module.exports = {
   DeliveryPincodeError,
+  SubscriptionInputError,
   initExistingMonitors,
   runCatalogCheck,
   addSubscription,

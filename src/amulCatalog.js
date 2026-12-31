@@ -7,6 +7,9 @@ const SHOP_URL = 'https://shop.amul.com';
 const STORE_ID = '62fa94df8c13af2e242eba16';
 const DEFAULT_STORE_VERSION = 6;
 const CATEGORIES = ['protein', 'chocolates', 'organic', 'ghee', 'milk'];
+const PAGE_SIZE = 100;
+const MAX_PAGES = 10;
+const MAX_RETRY_AFTER_SECONDS = 3600;
 const PRODUCT_FIELDS = [
   'name', 'brand', 'categories', 'collections', 'alias', 'sku', 'price', 'compare_price',
   'original_price', 'images', 'metafields', 'discounts', 'catalog_only', 'is_catalog',
@@ -52,7 +55,26 @@ function extractProductAlias(productUrl) {
   const marker = '/product/';
   const index = pathname.toLowerCase().indexOf(marker);
   if (index === -1) throw new Error('Product URL must be an Amul /product/ URL');
-  return normalizeAlias(pathname.slice(index + marker.length).replace(/\/$/, ''));
+  // Shared links can carry tracking text in the path (e.g. "...-pack-of-32&sa=U&ved=...").
+  // Amul aliases never contain "&" or ";", so everything from there on is noise.
+  const segment = pathname.slice(index + marker.length).split('/')[0].split(/[&;]/)[0];
+  if (!segment) throw new Error('Product URL must be an Amul /product/ URL');
+  return normalizeAlias(segment);
+}
+
+// 429, 5xx and network failures say nothing about the session; keep it and try next minute.
+function isTransientError(error) {
+  if (error instanceof CurlHttpError) return error.status === 429 || error.status >= 500;
+  return error?.transient === true;
+}
+
+function retryAfterSeconds(error) {
+  const value = Number((error?.headers?.['retry-after'] || [])[0]);
+  return Number.isFinite(value) && value > 0 ? Math.min(value, MAX_RETRY_AFTER_SECONDS) : 0;
+}
+
+function productKey(product) {
+  return product?._id || product?.sku || product?.alias || null;
 }
 
 function getInventoryQuantity(product) {
@@ -164,18 +186,25 @@ class AmulCatalogClient {
     }
   }
 
-  catalogUrl() {
+  catalogUrl({ categories = CATEGORIES, start = 0, alias } = {}) {
     const params = new URLSearchParams();
     for (const field of PRODUCT_FIELDS) params.append(`fields[${field}]`, '1');
-    params.append('filters[0][field]', 'categories');
-    CATEGORIES.forEach((category, index) => params.append(`filters[0][value][${index}]`, category));
-    params.append('filters[0][operator]', 'in');
-    params.append('filters[0][original]', '1');
-    params.append('facets', 'true');
-    params.append('facetgroup', 'default_category_facet');
-    params.append('limit', '100');
+    if (alias) {
+      params.append('filters[0][field]', 'alias');
+      params.append('filters[0][value]', alias);
+      params.append('filters[0][operator]', 'eq');
+      params.append('limit', '2');
+    } else {
+      params.append('filters[0][field]', 'categories');
+      categories.forEach((category, index) => params.append(`filters[0][value][${index}]`, category));
+      params.append('filters[0][operator]', 'in');
+      params.append('filters[0][original]', '1');
+      params.append('facets', 'true');
+      params.append('facetgroup', 'default_category_facet');
+      params.append('limit', String(PAGE_SIZE));
+    }
     params.append('total', '1');
-    params.append('start', '0');
+    params.append('start', String(start));
     params.append('v', String(this.storeVersion || DEFAULT_STORE_VERSION));
     params.append('device_type', 'other');
     params.append('substore', substores[this.pincodeRecord.substore]);
@@ -183,10 +212,10 @@ class AmulCatalogClient {
     return `${SHOP_URL}/api/1/entity/ms.products?${query}`;
   }
 
-  async fetchCatalog() {
+  async getProducts(options) {
     await this.ensureStoreVersion();
     try {
-      const response = await this.request({ url: this.catalogUrl(), headers: { tid: this.tidHeader() } });
+      const response = await this.request({ url: this.catalogUrl(options), headers: { tid: this.tidHeader() } });
       const payload = parseJson(response.body, 'Product catalog');
       if (!Array.isArray(payload.data)) throw new Error('Product catalog did not contain a data array');
       return payload;
@@ -194,6 +223,29 @@ class AmulCatalogClient {
       if (error instanceof CurlHttpError && [401, 403].includes(error.status)) this.tid = null;
       throw error;
     }
+  }
+
+  // Pages can come back shorter than the limit before the end, so advance by the
+  // limit and stop at the reported total (or an empty page).
+  async fetchCatalog(categories = CATEGORIES) {
+    const first = await this.getProducts({ categories });
+    const products = new Map();
+    const add = (items) => items.forEach((item, index) => products.set(productKey(item) ?? `row:${products.size}:${index}`, item));
+    add(first.data);
+    const total = Number(first.paging?.total) || 0;
+    for (let page = 1; page < MAX_PAGES && page * PAGE_SIZE < total; page += 1) {
+      const next = await this.getProducts({ categories, start: page * PAGE_SIZE });
+      if (!next.data.length) break;
+      add(next.data);
+    }
+    return { ...first, data: [...products.values()] };
+  }
+
+  // One product by alias, in this session's substore. Null when Amul does not list it.
+  async lookupProduct(alias) {
+    const payload = await this.getProducts({ alias });
+    const product = payload.data.find((item) => normalizeAlias(item.alias) === alias) || null;
+    return { product, fileBaseUrl: payload.fileBaseUrl };
   }
 }
 
@@ -249,11 +301,14 @@ class AmulCatalogPool {
 module.exports = {
   AmulCatalogClient,
   AmulCatalogPool,
+  DEFAULT_CATEGORIES: CATEGORIES,
   PincodeUnavailableError,
   extractProductAlias,
   findProduct,
   getInventoryQuantity,
   getProductImageUrl,
   isAvailableToPurchase,
-  normalizeAlias
+  isTransientError,
+  normalizeAlias,
+  retryAfterSeconds
 };

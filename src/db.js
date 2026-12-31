@@ -96,4 +96,9 @@ if (!productColumns.some((column) => column.name === 'last_checked_at')) {
   db.exec('ALTER TABLE products ADD COLUMN last_checked_at TEXT');
 }
 
+// JSON array of the product's Amul categories, so each check fetches the lists it is in.
+if (!productColumns.some((column) => column.name === 'categories')) {
+  db.exec('ALTER TABLE products ADD COLUMN categories TEXT');
+}
+
 module.exports = db;

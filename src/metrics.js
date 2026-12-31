@@ -61,6 +61,13 @@ const errors = new client.Counter({
   registers: [register]
 });
 
+const trackedProductsMissing = new client.Counter({
+  name: 'amul_stock_checker_tracked_products_missing_total',
+  help: 'Tracked products absent from their substore catalog in a check',
+  labelNames: ['substore', 'listed'],
+  registers: [register]
+});
+
 function normalizeRoute(req) {
   return req.route?.path ? `${req.baseUrl || ''}${req.route.path}` : 'unmatched';
 }
@@ -84,5 +91,6 @@ module.exports = {
   catalogRequests,
   activeProducts,
   lastSuccessfulRun,
-  errors
+  errors,
+  trackedProductsMissing
 };

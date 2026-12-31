@@ -3,6 +3,7 @@ const { PhoneVerificationError } = require('./notification');
 const { server: serverConfig, posthog: posthogConfig } = require('./config');
 const {
   DeliveryPincodeError,
+  SubscriptionInputError,
   initExistingMonitors,
   addSubscription,
   deleteSubscription,
@@ -140,7 +141,7 @@ app.post('/checks', authenticateApiKey, async (req, res) => {
       }
     });
   } catch (error) {
-    if (error instanceof DeliveryPincodeError) {
+    if (error instanceof DeliveryPincodeError || error instanceof SubscriptionInputError) {
       return res.status(400).json({ error: error.message });
     }
     if (error instanceof PhoneVerificationError) {

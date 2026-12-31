@@ -4,11 +4,12 @@ const CURL_TIMEOUT_SECONDS = 30;
 const CURL_MAX_BUFFER_BYTES = 25 * 1024 * 1024;
 
 class CurlHttpError extends Error {
-  constructor(status, responseBody, url) {
+  constructor(status, responseBody, url, headers = {}) {
     super(`Curl request to ${url} failed with HTTP ${status}`);
     this.name = 'CurlHttpError';
     this.status = status;
     this.responseBody = responseBody;
+    this.headers = headers;
   }
 }
 
@@ -16,7 +17,9 @@ function executeCurl(args) {
   return new Promise((resolve, reject) => {
     execFile('curl', args, { encoding: 'utf8', maxBuffer: CURL_MAX_BUFFER_BYTES }, (error, stdout, stderr) => {
       if (error) {
-        reject(new Error(`Curl request failed: ${stderr.trim() || error.message}`));
+        const failure = new Error(`Curl request failed: ${stderr.trim() || error.message}`);
+        failure.transient = true;
+        reject(failure);
         return;
       }
       resolve(stdout);
@@ -73,7 +76,7 @@ async function curlRequest({ url, method = 'GET', headers = {}, body }) {
   args.push(url);
 
   const response = parseCurlOutput(await executeCurl(args));
-  if (response.status >= 400) throw new CurlHttpError(response.status, response.body, url);
+  if (response.status >= 400) throw new CurlHttpError(response.status, response.body, url, response.headers);
   return response;
 }
 

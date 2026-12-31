@@ -5,15 +5,15 @@ A Node.js service that checks Amul catalog availability once per minute, stores 
 ## How it works
 
 1. A user submits an Amul product URL, delivery pincode, phone number, and email.
-2. The service stores the product and subscription in SQLite.
+2. The service confirms that Amul delivers to the pincode and lists the product, then stores its name, image, categories and the subscription in SQLite. If Amul is unreachable, it accepts the subscription and fills these in at the next check.
 3. The pincode is resolved to its Amul substore and persisted with the product.
 4. Every minute, active products are grouped by substore.
-5. The service downloads the Amul catalog once for each active substore.
+5. The service downloads the Amul catalog once for each active substore. It covers the five default categories plus those of tracked products, paging when there are more than 100 items. A tracked product missing from the catalog is looked up directly.
 6. Every tracked product in that substore is matched by Amul product ID or URL alias.
 7. Availability is calculated from Amul's `available`, inventory quantity, low-stock threshold, and allow-out-of-stock fields.
 8. When a product is purchasable, all active subscribers receive a WhatsApp alert and their subscriptions become `expired`.
 
-This means 100 tracked products in one substore use one catalog request per minute, not 100 product-page requests. Sessions are reused in memory. Product IDs, substore aliases, metadata, last stock state, inventory, and subscriptions remain in SQLite across restarts.
+This means 100 tracked products in one substore use one catalog request per minute, not 100 product-page requests. Sessions are reused in memory. They survive 429, 5xx and network errors, and a 429 pauses the substore for its `Retry-After`. Product IDs, substore aliases, metadata, last stock state, inventory, and subscriptions remain in SQLite across restarts.
 
 ## WhatsApp delivery
 
@@ -30,13 +30,13 @@ Before a gateway upgrade, run `scripts/checkGatewayRouting.sh IMAGE` on the Dock
 
 ## Catalog history
 
-Each scheduled fetch also records all identifiable items returned for the active substore, including products without their own subscribers. The existing request covers up to 100 products across protein, chocolates, organic, ghee and milk. Monitoring pauses when a substore has no active subscriptions. This adds no shop requests or subscriber information to the history.
+Each scheduled fetch also records all identifiable items returned for the active substore, including products without their own subscribers. The catalog covers protein, chocolates, organic, ghee and milk, plus the categories of tracked products. Monitoring pauses when a substore has no active subscriptions. This adds no shop requests or subscriber information to the history.
 
 - `catalog_polls` records one attempt per substore with Unix time in seconds. Zero returned items indicates a failed or empty fetch. Compare returned, recorded and reported totals to check coverage.
 - `catalog_items` keeps the latest product labels, keyed by Amul ID with SKU and alias fallbacks.
 - `inventory_ranges` groups consecutive observations of the same raw inventory quantity and purchase availability. Join first_poll and last_poll to catalog_polls for times and substore. New UTC days start fresh ranges. Missing products, failed polls, skipped clock minutes or more than 90 seconds between observations break continuity. Count only previous_available = 0 and available = 1 as observed restocks. A gap or unknown state cannot confirm a transition.
 
-Run `sqlite3 -readonly -header -column data/stock-checker.db < scripts/catalogHistory.sql` for coverage and event counts. The existing SQLite backup includes this history. Check the catalog_history error counter and catalog_items_skipped logs if coverage drops.
+Run `sqlite3 -readonly -header -column data/stock-checker.db < scripts/catalogHistory.sql` for coverage and event counts. The existing SQLite backup includes this history. `amul_stock_checker_tracked_products_missing_total` counts tracked products absent from a catalog. `listed="no"` means no alert was possible. Check the catalog_history error counter and catalog_items_skipped logs if coverage drops.
 
 ## Requirements
 

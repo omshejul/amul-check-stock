@@ -18,7 +18,17 @@ const { notification } = require('../src/config');
 test.after(() => { db.close(); fs.rmSync(directory, { recursive: true }); });
 test.beforeEach(() => { db.exec('DELETE FROM subscriptions; DELETE FROM products;'); });
 
+const pool = {
+  async getForPincode() {
+    return {
+      pincodeRecord: { substore: 'karnataka' },
+      async lookupProduct(alias) { return { product: { sku: 'T1', alias, name: 'Test', categories: ['protein'] } }; }
+    };
+  },
+  invalidate() { assert.fail('Unexpected invalidation'); }
+};
 const input = {
+  pool,
   productUrl: 'https://shop.amul.com/en/product/test-product', deliveryPincode: '560084',
   phoneNumber: '+91 (99999) 99999', email: 'test@example.com'
 };
