@@ -387,7 +387,7 @@ async function resolveProduct(alias, pincode, pool) {
     result = await client.lookupProduct(alias);
   } catch (error) {
     if (error instanceof PincodeUnavailableError) {
-      throw new SubscriptionInputError(`Amul does not deliver to pincode ${pincode}. Try a different pincode.`);
+      throw new SubscriptionInputError(`Amul doesn't deliver to pincode ${pincode} yet. Try a different pincode.`);
     }
     if (substore && !isTransientError(error)) pool.invalidate(substore);
     errors.inc({ operation: 'subscription_lookup' });
@@ -398,6 +398,11 @@ async function resolveProduct(alias, pincode, pool) {
     throw new SubscriptionInputError('We could not find this product on Amul for your pincode. Open the product on shop.amul.com and copy its link again.');
   }
   return { substore, ...catalogDetails(result.product, result.fileBaseUrl) };
+}
+
+async function isPincodeServed(pincode, pool = catalogPool) {
+  if (!/^\d{6}$/.test(pincode)) throw new DeliveryPincodeError();
+  return pool.isServed(pincode);
 }
 
 async function addSubscription({ productUrl, deliveryPincode, phoneNumber, email, pool = catalogPool }) {
@@ -487,6 +492,7 @@ module.exports = {
   initExistingMonitors,
   runCatalogCheck,
   addSubscription,
+  isPincodeServed,
   deleteSubscription,
   getSubscriptionsByEmail
 };

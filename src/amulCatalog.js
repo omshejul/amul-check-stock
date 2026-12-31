@@ -290,6 +290,28 @@ class AmulCatalogPool {
     return client;
   }
 
+  // True or false only when Amul answered. Throws when it could not be asked.
+  async isServed(pincode) {
+    const key = String(pincode);
+    if (this.pincodeSubstores.has(key)) return true;
+    if (this.now() < (this.unavailablePincodes.get(key) || 0)) return false;
+    const [client] = this.sessions.values();
+    if (client?.tid) {
+      const records = await client.searchPincode(key);
+      const record = records.find((item) => String(item.pincode) === key);
+      if (record) this.pincodeSubstores.set(key, record.substore);
+      else this.unavailablePincodes.set(key, this.now() + this.unavailableRetryMs);
+      return Boolean(record);
+    }
+    try {
+      await this.getForPincode(key);
+      return true;
+    } catch (error) {
+      if (error instanceof PincodeUnavailableError) return false;
+      throw error;
+    }
+  }
+
   invalidate(substore) {
     this.sessions.delete(substore);
     for (const [pincode, cachedSubstore] of this.pincodeSubstores) {

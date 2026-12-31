@@ -38,6 +38,10 @@ Each scheduled fetch also records all identifiable items returned for the active
 
 Run `sqlite3 -readonly -header -column data/stock-checker.db < scripts/catalogHistory.sql` for coverage and event counts. The daily SQLite backup includes this history. `amul_stock_checker_tracked_products_missing_total` counts tracked products absent from a catalog. `listed="no"` means no alert was possible. Check the catalog_history error counter and catalog_items_skipped logs if coverage drops.
 
+## Pincode check
+
+`GET /pincodes/411001` returns `{"served": true}` or `{"served": false}` from Amul's own delivery list. It returns 503 when Amul cannot be reached, so an outage is never reported as an unserved pincode.
+
 ## Backups
 
 `scripts/backupDatabase.sh` finds the running container's database, writes a verified copy to `/srv/amul-backups/daily` and keeps 14 days. Install it on the Docker host as `/etc/cron.daily/amul-stock-backup`. The copies are on the same disk as the service, so they do not protect against losing the host.

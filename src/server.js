@@ -6,6 +6,7 @@ const {
   SubscriptionInputError,
   initExistingMonitors,
   addSubscription,
+  isPincodeServed,
   deleteSubscription,
   getSubscriptionsByEmail
 } = require('./monitorManager');
@@ -173,6 +174,17 @@ app.post('/checks', authenticateApiKey, async (req, res) => {
       error: 'Failed to create subscription',
       details: 'Please try again later'
     });
+  }
+});
+
+app.get('/pincodes/:pincode', authenticateApiKey, async (req, res) => {
+  try {
+    return res.json({ served: await isPincodeServed(req.params.pincode) });
+  } catch (error) {
+    if (error instanceof DeliveryPincodeError) return res.status(400).json({ error: error.message });
+    errors.inc({ operation: 'pincode_check' });
+    recordError(error, 'pincode_check');
+    return res.status(503).json({ error: 'Could not check this pincode right now' });
   }
 });
 
