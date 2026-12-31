@@ -36,7 +36,11 @@ Each scheduled fetch also records all identifiable items returned for the active
 - `catalog_items` keeps the latest product labels, keyed by Amul ID with SKU and alias fallbacks.
 - `inventory_ranges` groups consecutive observations of the same raw inventory quantity and purchase availability. Join first_poll and last_poll to catalog_polls for times and substore. New UTC days start fresh ranges. Missing products, failed polls, skipped clock minutes or more than 90 seconds between observations break continuity. Count only previous_available = 0 and available = 1 as observed restocks. A gap or unknown state cannot confirm a transition.
 
-Run `sqlite3 -readonly -header -column data/stock-checker.db < scripts/catalogHistory.sql` for coverage and event counts. The existing SQLite backup includes this history. `amul_stock_checker_tracked_products_missing_total` counts tracked products absent from a catalog. `listed="no"` means no alert was possible. Check the catalog_history error counter and catalog_items_skipped logs if coverage drops.
+Run `sqlite3 -readonly -header -column data/stock-checker.db < scripts/catalogHistory.sql` for coverage and event counts. The daily SQLite backup includes this history. `amul_stock_checker_tracked_products_missing_total` counts tracked products absent from a catalog. `listed="no"` means no alert was possible. Check the catalog_history error counter and catalog_items_skipped logs if coverage drops.
+
+## Backups
+
+`scripts/backupDatabase.sh` finds the running container's database, writes a verified copy to `/srv/amul-backups/daily` and keeps 14 days. Install it on the Docker host as `/etc/cron.daily/amul-stock-backup`. The copies are on the same disk as the service, so they do not protect against losing the host.
 
 ## Requirements
 

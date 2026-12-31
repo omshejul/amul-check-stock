@@ -1,6 +1,7 @@
 const { execFile } = require('node:child_process');
 
-const CURL_TIMEOUT_SECONDS = 30;
+// Amul normally answers within a few seconds. A hung request must not use up the next minute.
+const CURL_TIMEOUT_SECONDS = 15;
 const CURL_MAX_BUFFER_BYTES = 25 * 1024 * 1024;
 
 class CurlHttpError extends Error {

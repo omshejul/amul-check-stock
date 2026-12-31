@@ -9,6 +9,11 @@ services:
       - .env
     ports:
       - "${PORT:-3000}:${PORT:-3000}"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     volumes:
       - ./data:/app/data
     healthcheck:

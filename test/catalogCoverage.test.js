@@ -177,3 +177,25 @@ test('stores product details on subscribe, and still accepts when Amul is unreac
   const offline = await addSubscription({ ...input, pool: { async getForPincode() { throw network; } } });
   assert.equal(offline.status, 'active');
 });
+
+test('a slow substore does not delay alerts in another', async () => {
+  track('slow');
+  db.prepare("UPDATE products SET delivery_pincode='110001'").run();
+  track('khakhra');
+  let release;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  const pool = {
+    async getForPincode(pincode) {
+      return pincode === '110001'
+        ? { pincodeRecord: { substore: 'slow' }, async fetchCatalog() { await blocked; throw network; } }
+        : { pincodeRecord: { substore: 'fast' }, async fetchCatalog() { return { data: [khakhra] }; } };
+    },
+    invalidate() { assert.fail('Unexpected invalidation'); }
+  };
+
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; release(); }, 1000);
+  let released = false;
+  await runCatalogCheck({ pool, notificationSender: async () => { released = true; clearTimeout(timer); release(); } });
+  assert.ok(released && !timedOut);
+});

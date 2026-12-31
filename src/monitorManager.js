@@ -255,11 +255,12 @@ async function runCatalogCheck({ pool = catalogPool, notificationSender = sendNo
       }
     }
 
-    for (const [substore, group] of groups) {
+    // One slow substore must not delay alerts for the others.
+    await Promise.all([...groups].map(async ([substore, group]) => {
       if (Date.now() < (substorePausedUntil.get(substore) || 0)) {
         runStatus = 'partial_failure';
         log('warn', 'catalog_check_paused', { substore, reason: 'retry_after' });
-        continue;
+        return;
       }
       let fetched = false;
       try {
@@ -341,7 +342,7 @@ async function runCatalogCheck({ pool = catalogPool, notificationSender = sendNo
         recordError(error, 'catalog_check', { substore });
         captureException(error, `substore_${substore}`, { context: 'catalog_check', substore });
       }
-    }
+    }));
 
     track({
       distinctId: 'system',
